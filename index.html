@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>Bắn Gà — Mini Chicken Shooter</title>
+<style>
+  :root{
+    --sky1:#0b1020; --sky2:#141b34; --panel:#ffffff18; --line:#ffffff30;
+    --good:#9ef39e; --warn:#ffe58a; --bad:#ff8b8b;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;
+       background: radial-gradient(1200px 600px at 50% 10%, var(--sky2), var(--sky1) 75%)}
+  .wrap{max-width:980px;margin:0 auto;padding:12px}
+  header{display:flex;align-items:center;gap:10px}
+  h1{font-size:18px;margin:0}
+  .panel{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:8px 10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .pill{border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-weight:800;background:#00000030}
+  canvas{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:12px;background:linear-gradient(#111831,#0b1020)}
+  .hint{opacity:.75;font-size:12px}
+  /* Mobile controls */
+  .ctrls{display:none;gap:10px;justify-content:center;margin-top:8px}
+  .btn{user-select:none;touch-action:manipulation;min-width:100px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:#00000030;color:#fff;text-align:center}
+  .btn:active{background:#ffffff25}
+  @media (max-width:820px){ .ctrls{display:flex} }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>🐔 Bắn Gà — Mini Chicken Shooter</h1>
+      <div class="hint">←/→ hoặc A/D để di chuyển • Space bắn • R chơi lại</div>
+    </header>
+    <div class="panel">
+      <span class="pill">Điểm: <b id="score">0</b></span>
+      <span class="pill">Mạng: <b id="lives">3</b></span>
+      <span class="pill">Wave: <b id="wave">1</b></span>
+      <span class="pill">Súng: <b id="gun">Lv1</b></span>
+      <span class="hint">Bắn gà lấy 🍗 để nâng cấp súng, né trứng!</span>
+    </div>
+    <canvas id="game" width="960" height="600"></canvas>
+    <div class="ctrls" id="ctrls">
+      <div class="btn" id="leftBtn">⬅️ Trái</div>
+      <div class="btn" id="fireBtn">🔫 Bắn</div>
+      <div class="btn" id="rightBtn">Phải ➡️</div>
+    </div>
+  </div>
+
+<script>
+(()=> {
+  // ========= Canvas & UI =========
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+  const W=cvs.width, H=cvs.height;
+  const scoreEl = document.getElementById('score');
+  const livesEl = document.getElementById('lives');
+  const waveEl  = document.getElementById('wave');
+  const gunEl   = document.getElementById('gun');
+
+  // ========= Input =========
+  const keys = {};
+  addEventListener('keydown', e=>{ keys[e.key.toLowerCase()] = true; if(e.key===' '){ e.preventDefault(); }});
+  addEventListener('keyup',   e=>{ keys[e.key.toLowerCase()] = false; });
+
+  // Mobile virtual buttons
+  const leftBtn  = document.getElementById('leftBtn');
+  const rightBtn = document.getElementById('rightBtn');
+  const fireBtn  = document.getElementById('fireBtn');
+  let leftHold=false, rightHold=false, fireHold=false;
+  const hold = (el, setter) => {
+    const on = ()=>setter(true), off=()=>setter(false);
+    el.addEventListener('pointerdown', on); el.addEventListener('pointerup', off);
+    el.addEventListener('pointerleave', off); el.addEventListener('pointercancel', off);
+    el.addEventListener('touchstart', on, {passive:false});
+    el.addEventListener('touchend', off);
+  };
+  hold(leftBtn, v=>leftHold=v);
+  hold(rightBtn, v=>rightHold=v);
+  hold(fireBtn, v=>fireHold=v);
+
+  // ========= Helpers =========
+  const rnd=(a,b)=>Math.random()*(b-a)+a;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const nowMs = ()=>performance.now();
+
+  // ========= Entities =========
+  const state = {
+    playing: true, wave: 1, score: 0, lives: 3,
+    gunLevel: 1, fireCD: 0, invul:0, // invulnerability after hit
+    eggs: [], shots: [], chickens: [], drumsticks: [], // 🍗 powerups
+    boss: null, // {x,y,hp,dir}
+    lastSpawn: 0,
+  };
+
+  const player = { x: W/2, y: H-70, w: 44, h: 28, vx:0, speed: 420 };
+
+  // Draw functions (simple shapes to keep 1-file)
+  function drawShip(x,y){
+    ctx.save();
+    ctx.translate(x,y);
+    // body
+    ctx.fillStyle = '#4ec9ff';
+    ctx.fillRect(-22,-10,44,20);
+    // nose
+    ctx.fillStyle = '#a0e4ff';
+    ctx.fillRect(16,-6,12,12);
+    // canopy
+    ctx.fillStyle = '#eaf7ff';
+    ctx.fillRect(-6,-8,16,16);
+    // wings
+    ctx.fillStyle = '#88d6ff';
+    ctx.fillRect(-30,-4,16,8);
+    ctx.fillRect(14,-4,16,8);
+    ctx.restore();
+  }
+  function drawChicken(c){
+    const {x,y} = c;
+    ctx.save(); ctx.translate(x,y);
+    // body
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.ellipse(0,0,18,14,0,0,Math.PI*2); ctx.fill();
+    // head
+    ctx.beginPath(); ctx.ellipse(-10,-10,8,7,0,0,Math.PI*2); ctx.fill();
+    // beak
+    ctx.fillStyle = '#ffcf4e'; ctx.beginPath();
+    ctx.moveTo(-16,-10); ctx.lineTo(-22,-8); ctx.lineTo(-16,-6); ctx.closePath(); ctx.fill();
+    // comb
+    ctx.fillStyle = '#ff6b6b'; ctx.fillRect(-12,-18,4,4); ctx.fillRect(-8,-19,4,5);
+    // wings
+    ctx.fillStyle = '#eef6ff'; ctx.fillRect(6,-4,8,8);
+    ctx.restore();
+  }
+  function drawEgg(e){
+    ctx.save(); ctx.translate(e.x, e.y);
+    ctx.fillStyle = '#ffe6a8';
+    ctx.beginPath(); ctx.ellipse(0,0,6,8,0,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+  function drawShot(s){
+    ctx.save(); ctx.translate(s.x, s.y);
+    ctx.fillStyle = s.friendly ? '#9ef39e' : '#ff8b8b';
+    ctx.fillRect(-2,-10,4,20);
+    ctx.restore();
+  }
+  function drawDrumstick(d){
+    ctx.save(); ctx.translate(d.x,d.y);
+    // 🍗 simplified
+    ctx.fillStyle = '#ffa05a'; ctx.beginPath(); ctx.ellipse(0,0,10,8,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff2c9'; ctx.beginPath(); ctx.arc(12,0,5,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+  function drawBoss(b){
+    ctx.save(); ctx.translate(b.x,b.y);
+    // big chicken UFO :)
+    ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.ellipse(0,0,50,40,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#c3ecff';
+    ctx.beginPath(); ctx.ellipse(0,20,70,16,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#ff6b6b';
+    ctx.fillRect(-8,-48,16,14); // comb
+    // hp bar
+    ctx.fillStyle='#0008'; ctx.fillRect(-60,-70,120,10);
+    ctx.fillStyle='#9ef39e'; ctx.fillRect(-60,-70,120*b.hp/b.max,10);
+    ctx.restore();
+  }
+
+  function rect(a,b){
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  // ========= Waves =========
+  function createWave(wave){
+    state.chickens.length=0; state.eggs.length=0; state.drumsticks.length=0; state.boss=null;
+    const rows = Math.min(3 + Math.floor(wave/2), 6);
+    const cols = Math.min(6 + wave, 12);
+    const spacingX = 60, spacingY = 50;
+    const startX = (W - (cols-1)*spacingX)/2;
+    for(let r=0;r<rows;r++){
+      for(let c=0;c<cols;c++){
+        state.chickens.push({
+          x: startX + c*spacingX,
+          y: 80 + r*spacingY,
+          w: 36, h: 28,
+          vx: 60, // formation speed
+          dir: (r%2===0?1:-1),
+          hp: 1 + Math.floor(wave/3),
+          eggCD: rnd(0.5,2.2),
+        });
+      }
+    }
+    // mini boss every 4 waves
+    if(wave%4===0){
+      state.boss = { x: W/2, y: 120, w:100, h:60, dir:1, hp: 40+wave*8, max:40+wave*8, eggCD:1.2 };
+    }
+  }
+
+  // ========= Game Control =========
+  function resetAll(){
+    state.playing = true; state.wave = 1; state.score = 0; state.lives = 3;
+    state.gunLevel = 1; state.fireCD=0; state.invul=0;
+    player.x = W/2; player.y = H-70; player.vx=0;
+    createWave(state.wave);
+    syncUI();
+  }
+  function syncUI(){
+    scoreEl.textContent = state.score;
+    livesEl.textContent = state.lives;
+    waveEl.textContent  = state.wave;
+    gunEl.textContent   = 'Lv'+state.gunLevel;
+  }
+  resetAll();
+
+  // ========= Update =========
+  let last = nowMs();
+  function step(){
+    const t = nowMs();
+    const dt = Math.min(0.033, (t - last)/1000); last = t;
+
+    if(state.playing){
+      // input
+      const left  = keys['arrowleft'] || keys['a'] || leftHold;
+      const right = keys['arrowright']|| keys['d'] || rightHold;
+      const shoot = keys[' '] || fireHold;
+
+      player.vx = 0;
+      if(left)  player.vx -= player.speed;
+      if(right) player.vx += player.speed;
+      player.x = clamp(player.x + player.vx*dt, 24, W-24);
+
+      // shooting
+      state.fireCD -= dt;
+      if(shoot && state.fireCD<=0){
+        firePlayer();
+      }
+
+      // chickens movement & eggs
+      const leftBound = 40, rightBound = W-40;
+      for(const c of state.chickens){
+        c.x += c.vx * c.dir * dt;
+        if(c.x < leftBound){ c.x = leftBound; c.dir = 1; c.y += 10; }
+        if(c.x > rightBound){ c.x = rightBound; c.dir = -1; c.y += 10; }
+
+        // drop egg
+        c.eggCD -= dt;
+        const eggRate = clamp(2.5 - state.wave*0.08, 1.0, 2.5);
+        if(c.eggCD<=0 && Math.random()<0.9){
+          state.eggs.push({x:c.x, y:c.y+16, w:12, h:16, vy: 140 + state.wave*10});
+          c.eggCD = rnd(0.6, eggRate);
+        }
+      }
+
+      // boss movement & fire
+      if(state.boss){
+        const b = state.boss;
+        b.x += (120+state.wave*6) * b.dir * dt;
+        if(b.x < 100){ b.x=100; b.dir=1; }
+        if(b.x > W-100){ b.x=W-100; b.dir=-1; }
+        b.eggCD -= dt;
+        if(b.eggCD<=0){
+          // volley
+          for(let i=-2;i<=2;i++){
+            state.eggs.push({x:b.x+i*18, y:b.y+26, w:10, h:14, vy: 180+Math.abs(i)*20});
+          }
+          b.eggCD = rnd(0.6, 1.2);
+        }
+      }
+
+      // shots update
+      for(const s of state.shots){ s.y += s.vy*dt; }
+      state.shots = state.shots.filter(s => s.y > -30 && s.y < H+30);
+
+      // eggs update
+      for(const e of state.eggs){ e.y += e.vy*dt; }
+      state.eggs = state.eggs.filter(e => e.y < H+40);
+
+      // drumsticks fall
+      for(const d of state.drumsticks){ d.y += 80*dt; }
+      state.drumsticks = state.drumsticks.filter(d => d.y < H+30);
+
+      // collisions: shots vs chickens
+      for(const s of state.shots){
+        if(!s.friendly) continue;
+        // boss
+        if(state.boss){
+          const b=state.boss;
+          if(rect({x:s.x-4,y:s.y-10,w:8,h:20},{x:b.x-b.w/2,y:b.y-b.h/2,w:b.w,h:b.h})){
+            s.dead = true; b.hp -= (1 + (state.gunLevel-1)*0.3);
+            if(b.hp<=0){ state.score += 200; state.boss=null; syncUI(); }
+          }
+        }
+        for(const c of state.chickens){
+          if(c.dead) continue;
+          if(rect({x:s.x-4,y:s.y-10,w:8,h:20}, {x:c.x-c.w/2,y:c.y-c.h/2,w:c.w,h:c.h})){
+            s.dead = true;
+            c.hp -= 1;
+            if(c.hp<=0){
+              c.dead = true;
+              state.score += 5;
+              // 20% drop drumstick
+              if(Math.random()<0.2){
+                state.drumsticks.push({x:c.x,y:c.y,w:16,h:16});
+              }
+            }
+          }
+        }
+      }
+      state.shots = state.shots.filter(s=>!s.dead);
+      state.chickens = state.chickens.filter(c=>!c.dead);
+
+      // eggs vs player
+      if(state.invul>0) state.invul -= dt;
+      for(const e of state.eggs){
+        if(rect({x:player.x-20,y:player.y-14,w:40,h:28}, e) && state.invul<=0){
+          e.y = H+100; // remove
+          state.lives -= 1;
+          state.invul = 1.2; // blink time
+          if(state.lives<=0){ state.playing=false; }
+          syncUI();
+        }
+      }
+
+      // chickens collide with player (game over hit)
+      for(const c of state.chickens){
+        if(rect({x:player.x-20,y:player.y-14,w:40,h:28}, {x:c.x-c.w/2,y:c.y-c.h/2,w:c.w,h:c.h})){
+          if(state.invul<=0){
+            state.lives -= 1; state.invul=1.2;
+            if(state.lives<=0){ state.playing=false; }
+            syncUI();
+          }
+        }
+      }
+
+      // pick drumsticks
+      for(const d of state.drumsticks){
+        if(rect({x:player.x-20,y:player.y-14,w:40,h:28}, {x:d.x-10,y:d.y-8,w:20,h:16})){
+          d.y = H+100; // remove
+          state.gunLevel = Math.min(5, state.gunLevel+1);
+          syncUI();
+        }
+      }
+
+      // next wave when cleared
+      if(state.chickens.length===0 && !state.boss){
+        state.wave += 1;
+        // bonus points
+        state.score += 50;
+        // heal 1 life every 3 waves
+        if(state.wave%3===0) state.lives = Math.min(5, state.lives+1);
+        createWave(state.wave);
+        syncUI();
+      }
+    }
+
+    // ======= Draw =======
+    drawScene();
+
+    requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+
+  // ========= Draw Scene =========
+  function drawScene(){
+    // space background (stars)
+    ctx.clearRect(0,0,W,H);
+    ctx.globalAlpha = 1;
+    drawStars();
+
+    // player
+    ctx.save();
+    if(state.invul>0){ ctx.globalAlpha = (Math.sin(performance.now()/80)>0?0.4:1); }
+    drawShip(player.x, player.y);
+    ctx.restore();
+
+    // shots
+    for(const s of state.shots) drawShot(s);
+
+    // chickens
+    for(const c of state.chickens) drawChicken(c);
+
+    // eggs
+    for(const e of state.eggs) drawEgg(e);
+
+    // drumsticks
+    for(const d of state.drumsticks) drawDrumstick(d);
+
+    // boss
+    if(state.boss) drawBoss(state.boss);
+
+    // overlay win/lose
+    if(!state.playing){
+      ctx.fillStyle='rgba(0,0,0,0.5)';
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle='#fff';
+      ctx.textAlign='center';
+      ctx.font='28px system-ui';
+      ctx.fillText('💥 Bạn đã thua!', W/2, H/2-12);
+      ctx.font='18px system-ui';
+      ctx.fillText('Nhấn R để chơi lại', W/2, H/2+16);
+    }
+  }
+
+  // simple starfield
+  function drawStars(){
+    const t = performance.now()/1000;
+    for(let i=0;i<80;i++){
+      const x = (i*123 % W);
+      const y = ( (i*53 + (t*20*i)%H) % H );
+      const a = 0.5 + 0.5*Math.sin(t*2 + i);
+      ctx.fillStyle = `rgba(255,255,255,${0.2+0.6*a})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  // ========= Shooting patterns =========
+  function firePlayer(){
+    const cdMap = [0.28, 0.22, 0.18, 0.15, 0.12];
+    state.fireCD = cdMap[state.gunLevel-1] || 0.12;
+
+    const addShot=(x,y,vx=0)=>state.shots.push({x,y,w:4,h:20,vy:-520, vx, friendly:true, y0:y});
+    const x=player.x, y=player.y-18;
+    if(state.gunLevel===1){
+      addShot(x,y);
+    }else if(state.gunLevel===2){
+      addShot(x-8,y); addShot(x+8,y);
+    }else if(state.gunLevel===3){
+      addShot(x-10,y); addShot(x+10,y); addShot(x,y);
+    }else if(state.gunLevel===4){
+      addShot(x-12,y); addShot(x+12,y);
+      state.shots.push({x:x-14,y:y,vy:-520,vx:-80,w:4,h:20,friendly:true});
+      state.shots.push({x:x+14,y:y,vy:-520,vx:80,w:4,h:20,friendly:true});
+    }else{ // Lv5
+      for(let dx of [-16,-8,0,8,16]) addShot(x+dx,y);
+      state.shots.push({x:x-18,y:y,vy:-520,vx:-110,w:4,h:20,friendly:true});
+      state.shots.push({x:x+18,y:y,vy:-520,vx:110,w:4,h:20,friendly:true});
+    }
+  }
+
+  // move shots with vx too
+  const _oldStep = step;
+  // Already handled in main step via s.y += s.vy*dt; We add x update:
+  // (We incorporate here by monkey patching drawScene step? simpler: hook into main loop above)
+  // We'll patch by wrapping requestAnimationFrame; but easier: add to main loop earlier:
+  // -> modify: after shots update s.y += vy*dt, also do s.x += (s.vx||0)*dt
+  // Let's quickly augment main loop behavior by intercepting push method - too complex.
+  // Instead, we just add x update now:
+  const _raf = requestAnimationFrame;
+  // no-op; we already can tweak in step: add x update there:
+  const oldStepRef = step; // just doc
+
+  // Patch: add x movement each frame
+  const originalStep = step; // not used further
+
+  // intercept: add x movement inside animation loop via extra RAF
+  // Simpler: add listener to run every 16ms and adjust shots x.
+  setInterval(()=>{ state.shots.forEach(s=>{ if(s.vx) s.x += s.vx*0.016; }); },16);
+
+  // ========= Restart with R =========
+  addEventListener('keydown', e=>{
+    if(e.key.toLowerCase()==='r'){
+      e.preventDefault();
+      resetAll();
+    }
+  });
+
+})();
+</script>
+</body>
+</html>
